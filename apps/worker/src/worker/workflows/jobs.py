@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -16,6 +17,19 @@ USER_AGENT = "Mozilla/5.0 (compatible; emplois-romandie-workflow/0.1)"
 TERMS = ["dessinateur projeteur", "projeteur"]
 
 REQUIRED_TITLE_PATTERN = re.compile(r"dessinat|projeteur", re.IGNORECASE)
+
+# Mots-clés exclus de l'intitulé (ex. « électricité »), compares sans accents.
+EXCLUDED_TITLE_PATTERN = re.compile(r"electricit", re.IGNORECASE)
+
+
+def is_excluded_title(title: str) -> bool:
+    """Vrai si l'intitulé contient un mot-clé exclu (sans sensibilité aux accents)."""
+    normalized = "".join(
+        ch
+        for ch in unicodedata.normalize("NFD", title)
+        if not unicodedata.combining(ch)
+    )
+    return bool(EXCLUDED_TITLE_PATTERN.search(normalized))
 
 REGIONS: list[tuple[str, int]] = [
     ("Canton de Genève", 34),
@@ -154,6 +168,7 @@ async def collect_offers(max_age_days: int | None = None) -> list[JobOffer]:
                     if (
                         offer.posted_at >= cutoff
                         and REQUIRED_TITLE_PATTERN.search(offer.title)
+                        and not is_excluded_title(offer.title)
                         and offer.job_id not in seen
                     ):
                         seen[offer.job_id] = offer
@@ -165,6 +180,7 @@ async def collect_offers(max_age_days: int | None = None) -> list[JobOffer]:
                     if (
                         offer.posted_at >= cutoff
                         and REQUIRED_TITLE_PATTERN.search(offer.title)
+                        and not is_excluded_title(offer.title)
                         and offer.job_id not in seen
                     ):
                         seen[offer.job_id] = offer

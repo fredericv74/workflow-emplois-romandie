@@ -101,3 +101,13 @@ def test_required_title_pattern():
 def test_build_html_empty():
     html = build_html([], datetime(2026, 11, 12, 6, 0, tzinfo=timezone.utc))
     assert "Aucune nouvelle offre" in html
+
+
+def test_is_excluded_title():
+    from worker.workflows.jobs import is_excluded_title
+
+    assert is_excluded_title("Projeteur électricité H/F")
+    assert is_excluded_title("Dessinateur en electricite batiment")
+    assert is_excluded_title("PROJETEUR ÉLECTRICITÉ")
+    assert not is_excluded_title("Dessinateur projeteur CVC")
+    assert not is_excluded_title("Projeteur sanitaire BIM")
