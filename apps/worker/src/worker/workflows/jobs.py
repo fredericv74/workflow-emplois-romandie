@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel
 
 SEARCH_URL = "https://www.jobup.ch/fr/emplois/"
+JOBS_CH_URL = "https://www.jobs.ch/fr/offres-emplois/"
 USER_AGENT = "Mozilla/5.0 (compatible; emplois-romandie-workflow/0.1)"
 
 TERMS = ["dessinateur projeteur", "projeteur"]
@@ -33,6 +34,7 @@ class JobOffer(BaseModel):
     contract_type: str = ""
     region_label: str
     term: str
+    source: str = "jobup.ch"
 
 
 def _extract_job_postings(html: str) -> list[dict[str, Any]]:
@@ -56,7 +58,12 @@ def _extract_job_postings(html: str) -> list[dict[str, Any]]:
     return postings
 
 
-def _parse_posting(job: dict[str, Any], region_label: str, term: str) -> JobOffer | None:
+def _parse_posting(
+    job: dict[str, Any],
+    region_label: str,
+    term: str,
+    source: str = "jobup.ch",
+) -> JobOffer | None:
     job_id = (job.get("identifier") or {}).get("value") or ""
     title = job.get("title") or ""
     if not job_id or not title:
@@ -82,14 +89,38 @@ def _parse_posting(job: dict[str, Any], region_label: str, term: str) -> JobOffe
         contract_type=job.get("employmentType", ""),
         region_label=region_label,
         term=term,
+        source=source,
     )
 
 
 async def fetch_search(
     client: "httpx.AsyncClient", term: str, region_label: str, region_code: int
 ) -> list[JobOffer]:
+    return await _fetch_site(
+        client, SEARCH_URL, term, region_label, region_code, source="jobup.ch"
+    )
+
+
+async def fetch_jobs_ch_search(
+    client: "httpx.AsyncClient", term: str, region_label: str, region_code: int
+) -> list[JobOffer]:
+    """Source supplementaire jobs.ch (meme groupe que jobup.ch : les doublons
+    sont ecartes par l'identifiant d'offre commun)."""
+    return await _fetch_site(
+        client, JOBS_CH_URL, term, region_label, region_code, source="jobs.ch"
+    )
+
+
+async def _fetch_site(
+    client: "httpx.AsyncClient",
+    url: str,
+    term: str,
+    region_label: str,
+    region_code: int,
+    source: str,
+) -> list[JobOffer]:
     response = await client.get(
-        SEARCH_URL,
+        url,
         params={"term": term, "region": region_code},
         headers={"User-Agent": USER_AGENT},
     )
@@ -97,7 +128,7 @@ async def fetch_search(
     offers = [
         offer
         for job in _extract_job_postings(response.text)
-        if (offer := _parse_posting(job, region_label, term)) is not None
+        if (offer := _parse_posting(job, region_label, term, source)) is not None
     ]
     return offers
 
@@ -126,6 +157,17 @@ async def collect_offers(max_age_days: int | None = None) -> list[JobOffer]:
                         and offer.job_id not in seen
                     ):
                         seen[offer.job_id] = offer
+        for term in TERMS:
+            for region_label, region_code in REGIONS:
+                for offer in await fetch_jobs_ch_search(
+                    client, term, region_label, region_code
+                ):
+                    if (
+                        offer.posted_at >= cutoff
+                        and REQUIRED_TITLE_PATTERN.search(offer.title)
+                        and offer.job_id not in seen
+                    ):
+                        seen[offer.job_id] = offer
     return sorted(seen.values(), key=lambda o: o.posted_at, reverse=True)
 
 
@@ -140,7 +182,7 @@ def build_html(offers: list[JobOffer], day: datetime) -> str:
         return (
             f"<p>Bonjour Frédéric,</p>"
             f"<p>Aucune nouvelle offre <b>dessinateur projeteur / projeteur</b> "
-            f"publiée depuis hier sur jobup.ch pour Genève, Vaud et Valais (rapport du {day_str}).</p>"
+            f"publiée depuis hier sur jobup.ch et jobs.ch pour Genève, Vaud et Valais (rapport du {day_str}).</p>"
             f"<p>Recherches utilisées : « dessinateur projeteur » et « projeteur ».</p>"
         )
     by_region: dict[str, list[JobOffer]] = {}
@@ -164,11 +206,11 @@ def build_html(offers: list[JobOffer], day: datetime) -> str:
     return (
         f"<p>Bonjour Frédéric,</p>"
         f"<p>Voici le rapport du <b>{day_str}</b> : "
-        f"<b>{len(offers)}</b> offre(s) publiée(s) récemment sur jobup.ch.</p>"
+        f"<b>{len(offers)}</b> offre(s) publiée(s) récemment sur jobup.ch et jobs.ch.</p>"
         f"<ul>{''.join(sections)}</ul>"
         '<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;">'
         "<tr style=\"background-color:#e8eef7;\"><th>Poste</th><th>Entreprise</th><th>Lieu</th><th>Contrat</th><th>Publié le</th></tr>"
         f"{''.join(rows)}"
         "</table>"
-        "<p style=\"color:#666;font-size:12px;\">Source : jobup.ch — recherches « dessinateur projeteur » et « projeteur », régions Genève, Vaud, Vaud/Valais.</p>"
+        "<p style=\"color:#666;font-size:12px;\">Sources : jobup.ch et jobs.ch — recherches « dessinateur projeteur » et « projeteur », régions Genève, Vaud, Vaud/Valais. Doublons écartés automatiquement.</p>"
     )
