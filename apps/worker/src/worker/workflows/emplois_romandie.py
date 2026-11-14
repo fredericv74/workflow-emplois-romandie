@@ -22,7 +22,7 @@ RESEND_API_URL = "https://api.resend.com/emails"
 
 
 class ReportInput(BaseModel):
-    max_age_days: int = 1
+    max_age_days: int | None = None  # None = auto : 3 jours le lundi, 1 jour sinon
     recipient: str = DEFAULT_RECIPIENT
     dry_run: bool = False
 
@@ -34,7 +34,7 @@ class ReportOutput(BaseModel):
 
 
 @workflows.activity(name="collect-offers")
-async def collect_offers_activity(max_age_days: int) -> list[JobOffer]:
+async def collect_offers_activity(max_age_days: int | None) -> list[JobOffer]:
     return await collect_offers(max_age_days=max_age_days)
 
 

@@ -102,10 +102,19 @@ async def fetch_search(
     return offers
 
 
-async def collect_offers(max_age_days: int = 1) -> list[JobOffer]:
+async def resolve_max_age_days(max_age_days: int | None) -> int:
+    """Fenetre automatique : 3 jours le lundi (tout le week-end), 1 jour sinon."""
+    if max_age_days is not None:
+        return max_age_days
+    now = datetime.now(timezone.utc)
+    return 3 if now.weekday() == 0 else 1
+
+
+async def collect_offers(max_age_days: int | None = None) -> list[JobOffer]:
     import httpx
 
-    cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
+    days = await resolve_max_age_days(max_age_days)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     seen: dict[str, JobOffer] = {}
     async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
         for term in TERMS:
