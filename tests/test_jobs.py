@@ -111,3 +111,11 @@ def test_is_excluded_title():
     assert is_excluded_title("PROJETEUR ÉLECTRICITÉ")
     assert not is_excluded_title("Dessinateur projeteur CVC")
     assert not is_excluded_title("Projeteur sanitaire BIM")
+
+
+def test_is_excluded_title_architecte():
+    from worker.workflows.jobs import is_excluded_title
+
+    assert is_excluded_title("Architecte - Dessinateur REG A")
+    assert is_excluded_title("ARCHITECTE PROJETEUR")
+    assert not is_excluded_title("Dessinateur projeteur CVC")

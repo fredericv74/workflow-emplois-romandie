@@ -18,8 +18,8 @@ TERMS = ["dessinateur projeteur", "projeteur"]
 
 REQUIRED_TITLE_PATTERN = re.compile(r"dessinat|projeteur", re.IGNORECASE)
 
-# Mots-clés exclus de l'intitulé (ex. « électricité »), compares sans accents.
-EXCLUDED_TITLE_PATTERN = re.compile(r"electricit", re.IGNORECASE)
+# Mots-clés exclus de l'intitulé, compares sans accents ni casse.
+EXCLUDED_TITLE_PATTERN = re.compile(r"electricit|architecte", re.IGNORECASE)
 
 
 def is_excluded_title(title: str) -> bool:
