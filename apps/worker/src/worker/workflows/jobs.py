@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import unicodedata
@@ -52,6 +53,7 @@ class JobOffer(BaseModel):
 
 
 def _extract_job_postings(html: str) -> list[dict[str, Any]]:
+    """Extrait les blocs JobPosting des <script type="application/ld+json">."""
     postings: list[dict[str, Any]] = []
     for match in re.finditer(
         r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>',
@@ -64,10 +66,14 @@ def _extract_job_postings(html: str) -> list[dict[str, Any]]:
             continue
         items = data if isinstance(data, list) else [data]
         for item in items:
-            if item.get("@type") == "ItemList":
+            if not isinstance(item, dict):
+                continue
+            if item.get("@type") == "JobPosting":
+                postings.append(item)
+            elif item.get("@type") == "ItemList":
                 for element in item.get("itemListElement", []):
                     job = element.get("item", {})
-                    if job.get("@type") == "JobPosting":
+                    if isinstance(job, dict) and job.get("@type") == "JobPosting":
                         postings.append(job)
     return postings
 
@@ -108,43 +114,104 @@ def _parse_posting(
 
 
 async def fetch_search(
-    client: "httpx.AsyncClient", term: str, region_label: str, region_code: int
+    client: "httpx.AsyncClient",
+    term: str,
+    region_label: str,
+    region_code: int,
+    cache: dict[str, JobOffer | None] | None = None,
 ) -> list[JobOffer]:
     return await _fetch_site(
-        client, SEARCH_URL, term, region_label, region_code, source="jobup.ch"
+        client,
+        SEARCH_URL,
+        origin="https://www.jobup.ch",
+        detail_pattern=re.compile(r'href="(/fr/emplois/detail/[0-9a-f-]+/)"'),
+        term=term,
+        region_label=region_label,
+        region_code=region_code,
+        source="jobup.ch",
+        cache=cache,
     )
 
 
 async def fetch_jobs_ch_search(
-    client: "httpx.AsyncClient", term: str, region_label: str, region_code: int
+    client: "httpx.AsyncClient",
+    term: str,
+    region_label: str,
+    region_code: int,
+    cache: dict[str, JobOffer | None] | None = None,
 ) -> list[JobOffer]:
     """Source supplementaire jobs.ch (meme groupe que jobup.ch : les doublons
     sont ecartes par l'identifiant d'offre commun)."""
     return await _fetch_site(
-        client, JOBS_CH_URL, term, region_label, region_code, source="jobs.ch"
+        client,
+        JOBS_CH_URL,
+        origin="https://www.jobs.ch",
+        detail_pattern=re.compile(r'href="(/fr/offres-emplois/detail/[0-9a-f-]+/)"'),
+        term=term,
+        region_label=region_label,
+        region_code=region_code,
+        source="jobs.ch",
+        cache=cache,
     )
+
+
+async def _fetch_detail(
+    client: "httpx.AsyncClient",
+    url: str,
+    term: str,
+    region_label: str,
+    source: str,
+    semaphore: asyncio.Semaphore,
+) -> JobOffer | None:
+    import httpx
+
+    async with semaphore:
+        try:
+            response = await client.get(url, headers={"User-Agent": USER_AGENT})
+            response.raise_for_status()
+        except httpx.HTTPError:
+            return None
+    for job in _extract_job_postings(response.text):
+        offer = _parse_posting(job, region_label, term, source)
+        if offer is not None:
+            return offer
+    return None
 
 
 async def _fetch_site(
     client: "httpx.AsyncClient",
     url: str,
+    origin: str,
+    detail_pattern: re.Pattern[str],
     term: str,
     region_label: str,
     region_code: int,
     source: str,
+    cache: dict[str, JobOffer | None] | None,
 ) -> list[JobOffer]:
+    """Les pages de resultats n'embarquent plus de donnees structurees :
+    on recupere les liens d'offres puis les donnees sur chaque page detail."""
+    if cache is None:
+        cache = {}
     response = await client.get(
         url,
         params={"term": term, "region": region_code},
         headers={"User-Agent": USER_AGENT},
     )
     response.raise_for_status()
-    offers = [
-        offer
-        for job in _extract_job_postings(response.text)
-        if (offer := _parse_posting(job, region_label, term, source)) is not None
-    ]
-    return offers
+    hrefs = list(dict.fromkeys(detail_pattern.findall(response.text)))
+    semaphore = asyncio.Semaphore(8)
+
+    async def get_offer(href: str) -> JobOffer | None:
+        absolute = f"{origin}{href}" if href.startswith("/") else href
+        if absolute not in cache:
+            cache[absolute] = await _fetch_detail(
+                client, absolute, term, region_label, source, semaphore
+            )
+        return cache[absolute]
+
+    results = await asyncio.gather(*(get_offer(href) for href in hrefs))
+    return [offer for offer in results if offer is not None]
 
 
 async def resolve_max_age_days(max_age_days: int | None) -> int:
@@ -161,10 +228,13 @@ async def collect_offers(max_age_days: int | None = None) -> list[JobOffer]:
     days = await resolve_max_age_days(max_age_days)
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     seen: dict[str, JobOffer] = {}
+    detail_cache: dict[str, JobOffer | None] = {}
     async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
         for term in TERMS:
             for region_label, region_code in REGIONS:
-                for offer in await fetch_search(client, term, region_label, region_code):
+                for offer in await fetch_search(
+                    client, term, region_label, region_code, detail_cache
+                ):
                     if (
                         offer.posted_at >= cutoff
                         and REQUIRED_TITLE_PATTERN.search(offer.title)
@@ -175,7 +245,7 @@ async def collect_offers(max_age_days: int | None = None) -> list[JobOffer]:
         for term in TERMS:
             for region_label, region_code in REGIONS:
                 for offer in await fetch_jobs_ch_search(
-                    client, term, region_label, region_code
+                    client, term, region_label, region_code, detail_cache
                 ):
                     if (
                         offer.posted_at >= cutoff
